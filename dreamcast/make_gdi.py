@@ -7,7 +7,8 @@ own copy of the game, so do not share it.
 
 Layout: track 1 (small data track), track 2 (short silent audio track) and
 track 3 at LBA 45000 holding an ISO9660 filesystem with the Dreamcast boot
-sector (IP.BIN) and:
+sector (IP.BIN) and the files below; 1ST_READ.BIN sits at LBA 449850, where
+the console's boot ROM requires it, so track 3 is about 830 MB:
   1ST_READ.BIN   the port (plain binary of xg_dc.elf; GD-ROMs are not scrambled)
   PSX.EXE        the game's main executable (from your disc)
   DISC.BIN       your raw 2352-byte disc 1 image (read by the CD emulation)
@@ -21,6 +22,7 @@ import argparse, shutil, struct, time
 from pathlib import Path
 
 SECTOR = 2048
+BOOT_MIN_LBA = 449850
 
 
 def both16(v): return struct.pack("<H", v) + struct.pack(">H", v)
@@ -60,10 +62,13 @@ class Iso:
     def __init__(self, base=0, boot=b"", volume="XENOTEST"):
         self.base, self.boot, self.volume = base, boot, volume
         self.dirs = {"": []}            # dir name -> [(name, source path or bytes)]
+        self.min_lba = {}               # (dir, name) -> lowest absolute LBA allowed
 
-    def add(self, path: str, src):
+    def add(self, path: str, src, min_lba=None):
         d, _, name = path.rpartition("/")
         self.dirs.setdefault(d, []).append((name.upper(), src))
+        if min_lba is not None:
+            self.min_lba[(d, name.upper())] = min_lba
 
     @staticmethod
     def size_of(src): return len(src) if isinstance(src, (bytes, bytearray)) else Path(src).stat().st_size
@@ -80,11 +85,14 @@ class Iso:
             dir_lba[d] = lba
             lba += 1
         files = []
-        for d in [""] + subdirs:
-            for name, src in self.dirs[d]:
-                n = self.size_of(src)
-                files.append((d, name, src, lba, n))
-                lba += max(1, sectors(n))
+        entries = [(d, name, src) for d in [""] + subdirs for name, src in self.dirs[d]]
+        # files with a minimum LBA go last, after a run of zero sectors
+        entries.sort(key=lambda e: (e[0], e[1]) in self.min_lba)
+        for d, name, src in entries:
+            n = self.size_of(src)
+            lba = max(lba, self.min_lba.get((d, name), 0) - self.base)
+            files.append((d, name, src, lba, n))
+            lba += max(1, sectors(n))
         total = lba
 
         def dir_bytes(d):
@@ -144,7 +152,12 @@ class Iso:
             f.write(mpt.ljust(SECTOR, b"\x00"))
             for d in [""] + subdirs:
                 f.write(dir_bytes(d))
+            zero = b"\x00" * (1 << 20)
             for _, _, src, flba, n in files:
+                gap = flba * SECTOR - f.tell()
+                while gap > 0:
+                    f.write(zero[:min(gap, len(zero))])
+                    gap -= len(zero)
                 assert f.tell() == flba * SECTOR
                 if isinstance(src, (bytes, bytearray)):
                     f.write(src)
@@ -184,7 +197,11 @@ def main():
     if boot[0x25:0x2B] == b"CD-ROM":
         boot[0x25:0x2B] = b"GD-ROM"
     t3 = Iso(base=45000, boot=bytes(boot), volume="XENOTEST")
-    t3.add("1ST_READ.BIN", a.build / "1ST_READ.BIN")
+    # the boot ROM only starts a GD-ROM whose boot file begins at or past
+    # FAD 450000 (LBA 449850), the outer part of the disc: lower, it shows
+    # the swirl, then goes back to its menu. Everything else goes first and
+    # the gap is zero-filled, so track 3 is about 830 MB.
+    t3.add("1ST_READ.BIN", a.build / "1ST_READ.BIN", min_lba=BOOT_MIN_LBA)
     t3.add("PSX.EXE", a.exe)
     for ov in sorted((a.build / "OV").glob("OV_*.BIN")):
         t3.add(f"OV/{ov.name}", ov)
