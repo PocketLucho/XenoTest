@@ -91,11 +91,15 @@ class Iso:
             parent = ""
             recs = [dir_record(b"\x00", self.base + dir_lba[d], SECTOR, True, t),
                     dir_record(b"\x01", self.base + dir_lba[parent], SECTOR, True, t)]
+            # ISO 9660 keeps a directory's entries sorted by name; the boot
+            # ROM's lookup relies on it
+            ents = []
             if d == "":
-                recs += [dir_record(s.encode(), self.base + dir_lba[s], SECTOR, True, t) for s in sorted(subdirs)]
+                ents += [(s.encode(), dir_record(s.encode(), self.base + dir_lba[s], SECTOR, True, t)) for s in subdirs]
             for fd, name, src, flba, n in files:
                 if fd == d:
-                    recs.append(dir_record(f"{name};1".encode(), self.base + flba, n, False, t))
+                    ents.append((name.encode(), dir_record(f"{name};1".encode(), self.base + flba, n, False, t)))
+            recs += [r for _, r in sorted(ents)]
             data = b"".join(recs)
             assert len(data) <= SECTOR, "directory larger than one sector"
             return data.ljust(SECTOR, b"\x00")
