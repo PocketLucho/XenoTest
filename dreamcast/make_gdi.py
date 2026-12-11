@@ -172,7 +172,14 @@ def main():
     t2_lba = n1_pad + 150
     (a.out / "track02.raw").write_bytes(b"\x00" * 2352 * 302)
 
-    t3 = Iso(base=45000, boot=(a.build / "IP.BIN").read_bytes(), volume="XENOTEST")
+    # a GD-ROM's boot sector must say GD-ROM: the console's boot ROM refuses
+    # a GD image whose IP.BIN says CD-ROM (KOS's default, for CD-Rs) and
+    # goes back to its menu (GDEMU: the swirl twice, then GDEMU's menu).
+    # The CRC in front of it covers the product number and version only.
+    boot = bytearray((a.build / "IP.BIN").read_bytes())
+    if boot[0x25:0x2B] == b"CD-ROM":
+        boot[0x25:0x2B] = b"GD-ROM"
+    t3 = Iso(base=45000, boot=bytes(boot), volume="XENOTEST")
     t3.add("1ST_READ.BIN", a.build / "1ST_READ.BIN")
     t3.add("PSX.EXE", a.exe)
     for ov in sorted((a.build / "OV").glob("OV_*.BIN")):
