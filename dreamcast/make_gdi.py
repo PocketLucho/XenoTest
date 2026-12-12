@@ -14,11 +14,19 @@ the console's boot ROM requires it, so track 3 is about 830 MB:
   DISC.BIN       your raw 2352-byte disc 1 image (read by the CD emulation)
   OV/OV_nn.BIN   compiled overlays (from link_kos.py)
 
-Only the Python standard library is needed.
+  MV/Mnnnnnn.MPG the disc's movies converted with ffmpeg (MPEG-1 video, MP2
+                 audio; nnnnnn = the movie's first sector on the PS1 disc),
+                 played by the port instead of the PS1 stream
+  MV/INDEX.BIN   first and last sector of each movie
+
+Only the Python standard library is needed, plus ffmpeg for the movies
+(found on the PATH, next to this script or in an ffmpeg*/bin folder of the
+current one, or given with --ffmpeg). Converted movies are kept in
+<out>/movies and reused. Without ffmpeg the movies play from the PS1 stream.
 
   python make_gdi.py --build kosout --exe SLUS_006.64 --disc disc1.bin --out gdi
 """
-import argparse, shutil, struct, time
+import argparse, shutil, struct, subprocess, time
 from pathlib import Path
 
 SECTOR = 2048
@@ -169,12 +177,85 @@ class Iso:
         return total
 
 
+STR_MAGIC = b"\x60\x01\x01\x80"     # an STR video sector's header
+MOVIE_FMT = 1                        # bump when the ffmpeg settings change
+
+
+def find_movies(disc: Path):
+    """(first, last) sectors of each STR movie on the disc: runs of video
+    sectors, with their interleaved audio, at most 16 sectors apart."""
+    runs, cur, lba = [], None, 0
+    with open(disc, "rb") as f:
+        while True:
+            buf = f.read(2352 * 4096)
+            if not buf:
+                break
+            for i in range(0, len(buf) - 2351, 2352):
+                if buf[i + 24:i + 28] == STR_MAGIC:
+                    if cur and lba - cur[1] <= 16:
+                        cur[1] = lba
+                        cur[2] += 1
+                    else:
+                        cur = [lba, lba, 1]
+                        runs.append(cur)
+                lba += 1
+    return [(a, b) for a, b, n in runs if n > 20]
+
+
+def find_ffmpeg(given):
+    if given:
+        return str(given)
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    for root in (Path(__file__).resolve().parent, Path.cwd(), Path(__file__).resolve().parent.parent):
+        for pat in ("ffmpeg.exe", "ffmpeg", "ffmpeg*/bin/ffmpeg.exe", "ffmpeg*/bin/ffmpeg"):
+            for p in sorted(root.glob(pat)):
+                if p.is_file():
+                    return str(p)
+    return None
+
+
+def convert_movies(disc: Path, out: Path, ffmpeg):
+    """Convert the disc's movies (cached in out/movies); returns
+    [(first, last, path)]."""
+    movies = find_movies(disc)
+    cache = out / "movies"
+    cache.mkdir(exist_ok=True)
+    done = []
+    for i, (first, last) in enumerate(movies):
+        mpg = cache / f"M{first:06d}.MPG"
+        stamp = cache / f"M{first:06d}.v{MOVIE_FMT}"
+        if not (mpg.exists() and stamp.exists() and mpg.stat().st_size):
+            print(f"movie {i + 1}/{len(movies)}: sectors {first}-{last}, converting...", flush=True)
+            tmp = cache / "movie.str"
+            with open(disc, "rb") as f, open(tmp, "wb") as o:
+                f.seek(first * 2352)
+                o.write(f.read((last - first + 1) * 2352))
+            # 15 fps as on the disc (not a standard MPEG-1 rate: -strict
+            # unofficial); no B-frames; MP2 at 32 kHz
+            cmd = [ffmpeg, "-hide_banner", "-loglevel", "fatal", "-y", "-f", "psxstr", "-i", str(tmp),
+                   "-c:v", "mpeg1video", "-strict", "unofficial", "-q:v", "3", "-bf", "0", "-g", "15",
+                   "-c:a", "mp2", "-ar", "32000", "-ac", "2", "-b:a", "128k", "-f", "mpeg", str(mpg)]
+            r = subprocess.run(cmd)
+            tmp.unlink(missing_ok=True)
+            # the demuxer complains at the stream's end; the file is what counts
+            if not mpg.exists() or mpg.stat().st_size < 4096:
+                print(f"  ffmpeg failed (exit {r.returncode}); this movie plays from the PS1 stream")
+                continue
+            stamp.write_bytes(b"")
+        done.append((first, last, mpg))
+    return done
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--build", type=Path, required=True, help="link_kos.py output (IP.BIN, 1ST_READ.BIN, OV/)")
     ap.add_argument("--exe", type=Path, required=True, help="the game's main EXE from your disc 1")
     ap.add_argument("--disc", type=Path, required=True, help="your raw disc 1 image (.bin, 2352-byte sectors)")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--ffmpeg", help="ffmpeg executable (default: searched for)")
+    ap.add_argument("--no-movies", action="store_true", help="leave the movies out (they play from the PS1 stream)")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     if a.disc.stat().st_size % 2352:
@@ -206,6 +287,17 @@ def main():
     for ov in sorted((a.build / "OV").glob("OV_*.BIN")):
         t3.add(f"OV/{ov.name}", ov)
     t3.add("DISC.BIN", a.disc)
+    if not a.no_movies:
+        ffmpeg = find_ffmpeg(a.ffmpeg)
+        if not ffmpeg:
+            print("ffmpeg not found: movies play from the PS1 stream (see --ffmpeg)")
+        else:
+            movies = convert_movies(a.disc, a.out, ffmpeg)
+            for first, last, mpg in movies:
+                t3.add(f"MV/{mpg.name}", mpg)
+            if movies:
+                t3.add("MV/INDEX.BIN", b"".join(struct.pack("<II", f, l) for f, l, _ in movies))
+                print(f"{len(movies)} movies, {sum(m.stat().st_size for _, _, m in movies) / 1048576:.0f} MB")
     n3 = t3.write(a.out / "track03.iso")
     if 45000 + n3 > 549150:
         raise SystemExit(f"track 3 is {n3} sectors, more than a GD-ROM holds")
