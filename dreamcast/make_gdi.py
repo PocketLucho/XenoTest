@@ -178,7 +178,7 @@ class Iso:
 
 
 STR_MAGIC = b"\x60\x01\x01\x80"     # an STR video sector's header
-MOVIE_FMT = 1                        # bump when the ffmpeg settings change
+MOVIE_FMT = 3                        # bump when the ffmpeg settings change
 
 
 def find_movies(disc: Path):
@@ -233,9 +233,10 @@ def convert_movies(disc: Path, out: Path, ffmpeg):
                 f.seek(first * 2352)
                 o.write(f.read((last - first + 1) * 2352))
             # 15 fps as on the disc (not a standard MPEG-1 rate: -strict
-            # unofficial); no B-frames; MP2 at 32 kHz
+            # unofficial); no B-frames; video capped near 0.9 Mbit/s (denser
+            # scenes outrun the console's decoder); MP2 at 32 kHz
             cmd = [ffmpeg, "-hide_banner", "-loglevel", "fatal", "-y", "-f", "psxstr", "-i", str(tmp),
-                   "-c:v", "mpeg1video", "-strict", "unofficial", "-q:v", "3", "-bf", "0", "-g", "15",
+                   "-c:v", "mpeg1video", "-strict", "unofficial", "-b:v", "700k", "-maxrate", "900k", "-bufsize", "400k", "-qmax", "31", "-bf", "0", "-g", "15",
                    "-c:a", "mp2", "-ar", "32000", "-ac", "2", "-b:a", "128k", "-f", "mpeg", str(mpg)]
             r = subprocess.run(cmd)
             tmp.unlink(missing_ok=True)
