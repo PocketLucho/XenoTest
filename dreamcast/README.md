@@ -121,9 +121,12 @@ GPU), limited by the SH4 now (game code and GTE). Build the runtime with
    then build KallistiOS. No ARM toolchain needed: KOS ships a prebuilt sound
    driver.
 2. Main EXE code and runtime with `kos-cc` (`-DPSX_NO_DEBUG_TOOLS`,
-   `-Wno-error=implicit-function-declaration` for GCC 14+).
+   `-Wno-error=implicit-function-declaration` for GCC 14+). Compile the
+   generated code (main and overlays) with `-Os` after `$KOS_CFLAGS`: it is
+   about 15% smaller, and the SH-4 has only an 8 KB instruction cache, so on
+   the console smaller code runs faster. The runtime stays at `-O2`.
 3. Overlays: `build_overlays.py ... --cc sh-elf-gcc --objcopy sh-elf-objcopy
-   --objdir objkos --cflags "$KOS_CFLAGS -std=gnu11 -w -g0
+   --objdir objkos --cflags "$KOS_CFLAGS -Os -std=gnu11 -w -g0
    -Wno-error=implicit-function-declaration -DPSX_NO_DEBUG_TOOLS"`.
 4. `link_kos.py` links `xg_dc.elf` and one file per overlay. All compiled
    overlays are about 12 MB, more than the console's 16 MB allows next to
