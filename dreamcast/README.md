@@ -125,6 +125,15 @@ GPU), limited by the SH4 now (game code and GTE). Build the runtime with
    generated code (main and overlays) with `-Os` after `$KOS_CFLAGS`: it is
    about 15% smaller, and the SH-4 has only an 8 KB instruction cache, so on
    the console smaller code runs faster. The runtime stays at `-O2`.
+   Guest memory through the SH-4 MMU: add `-DDC_GUEST_RAM_MMU
+   -fno-delete-null-pointer-checks` to the generated code (main and
+   overlays) and `-DDC_GUEST_RAM_MMU` to the runtime, which then needs
+   `dc_mmu.c` (and `dc_hle.c`, always). Loads and stores then go straight to
+   the guest address with no range check, and the MMU maps RAM and the
+   scratchpad; I/O accesses trap into `dc_mmu.c` (about 1000 per second in
+   the prologue). Flycast needs its WinCE MMU hack turned off for this
+   (`USE_WINCE_HACK` in `core/build.h`), and its full-MMU emulation runs
+   several times slower than without, so judge speed on a console.
 3. Overlays: `build_overlays.py ... --cc sh-elf-gcc --objcopy sh-elf-objcopy
    --objdir objkos --cflags "$KOS_CFLAGS -Os -std=gnu11 -w -g0
    -Wno-error=implicit-function-declaration -DPSX_NO_DEBUG_TOOLS"`.
